@@ -325,14 +325,20 @@ void score_test(Params& params, ModelFit& model_fit, GenoData& geno_data, PhenoD
                     } else {
                         main_pval_snp = 2 * pnorm(std::abs(main_zscore), false);
                         if (is_poisson_glmm(model)) {
+                            const double normal_pval = main_pval_snp;
                             main_pval_snp = poisson_saddlepoint_pvalue(
                                 w,
                                 spa_genotype,
                                 u,
                                 v,
-                                main_pval_snp,
+                                normal_pval,
                                 params.spa_cutoff
                             );
+                            if (main_pval_snp != normal_pval) {
+                                const double z = qnorm(main_pval_snp / 2.0, false);
+                                main_se = std::abs(main_beta) / z;
+                                main_zscore = main_beta / main_se;
+                            }
                         }
                     }
                 } else {
@@ -363,19 +369,23 @@ void score_test(Params& params, ModelFit& model_fit, GenoData& geno_data, PhenoD
                         } else {
                             double beta_g = u_g / v_g;
                             double se_g = 1.0 / std::sqrt(v_g);
-                            double z_g = beta_g / se_g;
                             group_betas[gi] = beta_g;
                             group_ses[gi] = se_g;
                             const Eigen::VectorXd& mu_g = model_fit.mu_out_g_vec[i][gi];
                             Eigen::VectorXd spa_genotype_g = g - group_X_d[gi] * (group_XtWX_inv[gi] * t_g);
+                            const double normal_pval_g = 2 * pnorm(std::abs(beta_g / se_g), false);
                             group_pvals[gi] = poisson_saddlepoint_pvalue(
                                 mu_g,
                                 spa_genotype_g,
                                 u_g,
                                 v_g,
-                                2 * pnorm(std::abs(z_g), false),
+                                normal_pval_g,
                                 params.spa_cutoff
                             );
+                            if (group_pvals[gi] != normal_pval_g) {
+                                const double z_g = qnorm(group_pvals[gi] / 2.0, false);
+                                group_ses[gi] = std::abs(beta_g) / z_g;
+                            }
                         }
                     }
                     het_result = compute_cochran_q(group_betas, group_ses);
