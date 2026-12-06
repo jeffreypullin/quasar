@@ -152,6 +152,12 @@ Eigen::VectorXd donor_totals(
     const Eigen::VectorXd& cum
 );
 Eigen::VectorXd library_size_offset(const Eigen::MatrixXd& Y);
+void discretise_sc_by_interaction(
+    PhenoData& pheno_data,
+    CovData& cov_data,
+    int interaction_ind,
+    int cells_per_bin
+);
 
 class CellGroups {
 

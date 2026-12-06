@@ -173,6 +173,29 @@ Eigen::MatrixXd between_donor_columns(const Eigen::MatrixXd& X, const Eigen::Vec
     return out;
 }
 
+Eigen::VectorXi assign_quantile_groups(const Eigen::VectorXd& x, int n_groups) {
+    const Eigen::Index n = x.size();
+    Eigen::VectorXi groups = Eigen::VectorXi::Zero(n);
+    if (n == 0 || n_groups <= 0) {
+        return groups;
+    }
+
+    std::vector<Eigen::Index> order(static_cast<size_t>(n));
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](Eigen::Index a, Eigen::Index b) {
+        return x(a) < x(b);
+    });
+
+    for (Eigen::Index i = 0; i < n; ++i) {
+        int g = static_cast<int>((static_cast<long long>(i) * n_groups) / n);
+        if (g >= n_groups) {
+            g = n_groups - 1;
+        }
+        groups(order[static_cast<size_t>(i)]) = g;
+    }
+    return groups;
+}
+
 void rank_normalize(Eigen::MatrixXd& Y){
     double n = Y.rows();
     double p = Y.cols();

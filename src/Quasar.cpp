@@ -47,6 +47,7 @@ int main(int argc, char* argv[]) {
         ("g,grm", "Genomic relatedness matrix", cxxopts::value<std::string>(params.grm_file)->default_value("no-grm"))
         ("i,interaction", "Comma-separated covariate column names for GxE interaction testing", cxxopts::value<std::string>(params.interaction_cov))
         ("cell-groups", "File with `group` and `cell_id` columns assigning each cell to a group (single-cell only)", cxxopts::value<std::string>(params.cell_groups_file)->default_value("no-cell-groups"))
+        ("discretise-cells", "Target cells per within-donor quantile bin for single-cell interaction; BW/_sq on cells then collapse to quantile groups (p_glmm_sc only; bin count clipped to [2, 50])", cxxopts::value<int>(params.discretise_cells)->default_value("0"))
         ("offset-file", "File with pre-computed log-scale offsets", cxxopts::value<std::string>(params.offset_file)->default_value("no-offset-file"))
         ("n-cells-file", "File with `sample_id` and `n_cells` columns giving cells per pseudobulk sample (model 'lm_cw')", cxxopts::value<std::string>(params.n_cells_file)->default_value("no-n-cells-file"))
         // Execution arguments.
@@ -254,6 +255,29 @@ int main(int argc, char* argv[]) {
         }
         if (params.do_interaction) {
             std::cerr << "Error: --cell-groups cannot be combined with --interaction." << std::endl;
+            exit(1);
+        }
+    }
+
+    if (params.discretise_cells < 0) {
+        std::cerr << "Error: --discretise-cells must be >= 0." << std::endl;
+        exit(1);
+    }
+    if (params.discretise_cells > 0) {
+        if (params.data_type != "single-cell") {
+            std::cerr << "Error: --discretise-cells is only supported with single-cell data." << std::endl;
+            exit(1);
+        }
+        if (params.model != "p_glmm_sc") {
+            std::cerr << "Error: --discretise-cells is only supported with model `p_glmm_sc`." << std::endl;
+            exit(1);
+        }
+        if (!params.do_interaction || params.interaction_covs.size() != 1) {
+            std::cerr << "Error: --discretise-cells requires exactly one --interaction covariate." << std::endl;
+            exit(1);
+        }
+        if (use_cell_groups) {
+            std::cerr << "Error: --discretise-cells cannot be combined with --cell-groups." << std::endl;
             exit(1);
         }
     }
@@ -528,6 +552,30 @@ int main(int argc, char* argv[]) {
                 std::cout << "\nInteraction covariate '" << id << "' treated as continuous (>10 unique finite values)." << std::endl;
                 std::cout << "Added squared nuisance covariate '" << squared_covariate_id << "'." << std::endl;
             }
+        }
+
+        if (params.discretise_cells > 0) {
+            if (cov_data.cov_data_type != "single-cell") {
+                std::cerr << "Error: --discretise-cells requires single-cell covariate data." << std::endl;
+                exit(1);
+            }
+            const size_t n_cells_before = pheno_data.n_cells;
+            std::cout << "\nDiscretising cells into within-donor quantiles of '"
+                      << params.interaction_covs[0] << "' (target "
+                      << params.discretise_cells
+                      << " cells/bin; bin count clipped to [2, 50])..."
+                      << std::endl;
+            // interaction_inds[0] is *_w after the split; within-donor ranks match the
+            // original interaction, so quantile bins are unchanged.
+            discretise_sc_by_interaction(
+                pheno_data,
+                cov_data,
+                cov_data.interaction_inds[0],
+                params.discretise_cells
+            );
+            std::cout << "Collapsed " << format_with_commas(n_cells_before)
+                      << " cells to " << format_with_commas(pheno_data.n_cells)
+                      << " quantile groups (averaging cell-level design covariates)." << std::endl;
         }
     }
 

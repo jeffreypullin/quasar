@@ -17,6 +17,7 @@
 
 #include "Data.hpp"
 #include "Utils.hpp"
+#include "QTLMappingUtils.hpp"
 
 #include <iostream>
 #include <fstream>
@@ -31,6 +32,7 @@
 #include <set>
 #include <algorithm>
 #include <cmath>
+#include <map>
 
 void PhenoData::read_pheno_data(const std::string& mode) {
 
@@ -1893,6 +1895,147 @@ Eigen::VectorXd donor_totals(
         out(i) = y.segment(start, n_i).sum();
     }
     return out;
+}
+
+void discretise_sc_by_interaction(
+    PhenoData& pheno_data,
+    CovData& cov_data,
+    int interaction_ind,
+    int cells_per_bin
+) {
+    if (pheno_data.cell_counts.size() != cov_data.cell_counts.size() ||
+        pheno_data.sample_ids.size() != cov_data.sample_ids.size() ||
+        pheno_data.n_cells != cov_data.n_cells ||
+        pheno_data.sc_data.rows() != cov_data.sc_data.rows()) {
+        std::cerr << "Error: phenotype and covariate single-cell layouts do not match for discretisation."
+                  << std::endl;
+        exit(1);
+    }
+    if (pheno_data.offset.size() != static_cast<Eigen::Index>(pheno_data.n_cells)) {
+        std::cerr << "Error: --discretise-cells requires cell-level offsets." << std::endl;
+        exit(1);
+    }
+    if (cells_per_bin < 1) {
+        std::cerr << "Error: --discretise-cells must be >= 1 when enabled." << std::endl;
+        exit(1);
+    }
+    if (interaction_ind < 0 ||
+        interaction_ind >= static_cast<int>(cov_data.sc_data.cols())) {
+        std::cerr << "Error: interaction covariate index out of range for discretisation." << std::endl;
+        exit(1);
+    }
+
+    constexpr int k_g_min = 2;
+    constexpr int k_g_max = 50;
+
+    const size_t n_donors = pheno_data.cell_counts.size();
+    const Eigen::Index n_pheno = pheno_data.sc_data.cols();
+    const Eigen::Index n_cov = cov_data.sc_data.cols();
+
+    std::vector<Eigen::RowVectorXd> new_pheno_rows;
+    std::vector<Eigen::RowVectorXd> new_cov_rows;
+    std::vector<double> new_offsets;
+    std::vector<std::string> new_cell_ids;
+    std::vector<int> new_cell_counts(n_donors, 0);
+    new_pheno_rows.reserve(pheno_data.n_cells);
+    new_cov_rows.reserve(static_cast<size_t>(pheno_data.n_cells));
+    new_offsets.reserve(pheno_data.n_cells);
+    new_cell_ids.reserve(pheno_data.n_cells);
+
+    Eigen::Index cell_row = 0;
+    for (size_t d = 0; d < n_donors; ++d) {
+        const int n_i = pheno_data.cell_counts[d];
+        if (n_i != cov_data.cell_counts[d]) {
+            std::cerr << "Error: donor cell counts differ between phenotype and covariate data "
+                      << "during discretisation." << std::endl;
+            exit(1);
+        }
+        if (n_i <= 0) {
+            continue;
+        }
+
+        // Target ~cells_per_bin cells per quantile bin; clip bin count to [2, 50]
+        // and never above the donor's cell count.
+        int n_groups = n_i / cells_per_bin;
+        if (n_groups < k_g_min) {
+            n_groups = k_g_min;
+        }
+        if (n_groups > k_g_max) {
+            n_groups = k_g_max;
+        }
+        if (n_groups > n_i) {
+            n_groups = n_i;
+        }
+
+        Eigen::VectorXd x_d = cov_data.sc_data.col(interaction_ind).segment(cell_row, n_i);
+        Eigen::VectorXi bins = assign_quantile_groups(x_d, n_groups);
+
+        std::map<int, std::vector<Eigen::Index>> cells_by_bin;
+        for (Eigen::Index j = 0; j < n_i; ++j) {
+            cells_by_bin[bins(j)].push_back(j);
+        }
+
+        for (const auto& entry : cells_by_bin) {
+            const int bin = entry.first;
+            const std::vector<Eigen::Index>& members = entry.second;
+            const Eigen::Index n_bin = static_cast<Eigen::Index>(members.size());
+
+            Eigen::RowVectorXd y_sum = Eigen::RowVectorXd::Zero(n_pheno);
+            Eigen::RowVectorXd x_wsum = Eigen::RowVectorXd::Zero(n_cov);
+            double off_max = -std::numeric_limits<double>::infinity();
+            for (Eigen::Index m = 0; m < n_bin; ++m) {
+                const Eigen::Index src = cell_row + members[static_cast<size_t>(m)];
+                y_sum += pheno_data.sc_data.row(src);
+                off_max = std::max(off_max, pheno_data.offset(src));
+            }
+
+            // Offset-weighted covariate means approximate the continuous-cell
+            // design under varying depth; counts stay summed, offset is log-sum-exp.
+            double w_sum = 0.0;
+            for (Eigen::Index m = 0; m < n_bin; ++m) {
+                const Eigen::Index src = cell_row + members[static_cast<size_t>(m)];
+                const double w = std::exp(pheno_data.offset(src) - off_max);
+                w_sum += w;
+                x_wsum += w * cov_data.sc_data.row(src);
+            }
+
+            new_pheno_rows.push_back(y_sum);
+            new_cov_rows.push_back(x_wsum / w_sum);
+            new_offsets.push_back(off_max + std::log(w_sum));
+            new_cell_ids.push_back(
+                "quantile_group_" + pheno_data.sample_ids[d] + "_q" + std::to_string(bin + 1)
+            );
+            new_cell_counts[d] += 1;
+        }
+
+        cell_row += n_i;
+    }
+
+    const size_t n_meta = new_pheno_rows.size();
+    if (n_meta < 2) {
+        std::cerr << "Error: discretisation produced fewer than 2 quantile groups." << std::endl;
+        exit(1);
+    }
+
+    Eigen::MatrixXd new_pheno(static_cast<Eigen::Index>(n_meta), n_pheno);
+    Eigen::MatrixXd new_cov(static_cast<Eigen::Index>(n_meta), n_cov);
+    Eigen::VectorXd new_offset(static_cast<Eigen::Index>(n_meta));
+    for (size_t i = 0; i < n_meta; ++i) {
+        new_pheno.row(static_cast<Eigen::Index>(i)) = new_pheno_rows[i];
+        new_cov.row(static_cast<Eigen::Index>(i)) = new_cov_rows[i];
+        new_offset(static_cast<Eigen::Index>(i)) = new_offsets[i];
+    }
+
+    pheno_data.sc_data = new_pheno;
+    pheno_data.offset = new_offset;
+    pheno_data.cell_ids = new_cell_ids;
+    pheno_data.cell_counts = new_cell_counts;
+    pheno_data.n_cells = n_meta;
+
+    cov_data.sc_data = new_cov;
+    cov_data.cell_ids = new_cell_ids;
+    cov_data.cell_counts = new_cell_counts;
+    cov_data.n_cells = n_meta;
 }
 
 Eigen::VectorXd library_size_offset(const Eigen::MatrixXd& Y) {

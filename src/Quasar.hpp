@@ -73,6 +73,7 @@ struct Params {
     bool verbose = false;
     bool ablate_donor_totals = false;
     bool ablate_interaction_sq = false;
+    int discretise_cells = 0;
     bool use_max_pvalue = false;
     double max_pvalue = 1.0;
 
