@@ -33,4 +33,38 @@ bool next_field(const char*& p, const char* end, const char* delims,
                 const char*& field_begin, const char*& field_end);
 double parse_double_field(const char* begin, const char* end);
 
+// Single-delimiter overload for hot paths (TSV/CSV count matrices).
+inline bool next_field(const char*& p, const char* end, char delim,
+                       const char*& field_begin, const char*& field_end) {
+  if (p >= end) {
+    return false;
+  }
+  field_begin = p;
+  while (p < end && *p != delim) {
+    ++p;
+  }
+  field_end = p;
+  if (p < end) {
+    ++p;
+  }
+  return true;
+}
+
+// Fast path for single-cell count matrices: integer digit loop, else strtod.
+inline double parse_count_field(const char* begin, const char* end) {
+  if (begin == end || *begin < '0' || *begin > '9') {
+    return parse_double_field(begin, end);
+  }
+  const char* p = begin;
+  double value = 0.0;
+  while (p < end && *p >= '0' && *p <= '9') {
+    value = value * 10.0 + (*p - '0');
+    ++p;
+  }
+  if (p == end) {
+    return value;
+  }
+  return parse_double_field(begin, end);
+}
+
 #endif

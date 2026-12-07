@@ -151,11 +151,12 @@ void PhenoData::prepare_sc_pheno_data() {
     }
     std::string line;
     std::vector<std::string> tokens;
-    const char* delims = ",\t ";
 
     std::getline(file, line);
     remove_carriage_return(line);
-    tokens = string_split(line, delims);
+    const char delim = (line.find('\t') != std::string::npos) ? '\t' : ',';
+    const char delim_str[2] = {delim, '\0'};
+    tokens = string_split(line, delim_str);
     if (!(tokens[0] == "sample_id" && tokens[1] == "cell_id")) {
         std::cerr << "Error: Invalid header in phenotype file. Expected 'sample_id' and 'cell_id' as the first column names." << std::endl;
         exit(1);
@@ -190,14 +191,14 @@ void PhenoData::prepare_sc_pheno_data() {
         const char* field_begin = nullptr;
         const char* field_end = nullptr;
 
-        if (!next_field(p, end, delims, field_begin, field_end)) {
+        if (!next_field(p, end, delim, field_begin, field_end)) {
             std::cerr << "Error: Missing sample_id at line " << n_cells + 2
                       << " in phenotype file." << std::endl;
             exit(1);
         }
         std::string sample_id(field_begin, field_end);
 
-        if (!next_field(p, end, delims, field_begin, field_end)) {
+        if (!next_field(p, end, delim, field_begin, field_end)) {
             std::cerr << "Error: Missing cell_id at line " << n_cells + 2
                       << " in phenotype file." << std::endl;
             exit(1);
@@ -414,11 +415,13 @@ void PhenoData::read_sc_pheno_data(bool compute_offset) {
         exit(1);
     }
     std::string line;
-    const char* delims = ",\t ";
 
     std::getline(file, line);
     remove_carriage_return(line);
-    std::vector<std::string> tokens = string_split(line, delims);
+    // Prefer tab if present so gene names with commas still split correctly.
+    const char delim = (line.find('\t') != std::string::npos) ? '\t' : ',';
+    const char delim_str[2] = {delim, '\0'};
+    std::vector<std::string> tokens = string_split(line, delim_str);
     size_t total_pheno_cols = tokens.size() - 2;
 
     sc_data = Eigen::MatrixXd(n_cells, n_pheno);
@@ -471,8 +474,8 @@ void PhenoData::read_sc_pheno_data(bool compute_offset) {
         const char* field_end = nullptr;
 
         // Skip sample_id and cell_id.
-        if (!next_field(p, end, delims, field_begin, field_end) ||
-            !next_field(p, end, delims, field_begin, field_end)) {
+        if (!next_field(p, end, delim, field_begin, field_end) ||
+            !next_field(p, end, delim, field_begin, field_end)) {
             std::cerr << "Error: Inconsistent number of columns in phenotype file at line "
                       << row + 2 << std::endl;
             exit(1);
@@ -481,10 +484,10 @@ void PhenoData::read_sc_pheno_data(bool compute_offset) {
         double sum = 0.0;
         size_t pheno_col = 0;
         while (pheno_col < last_needed_col &&
-               next_field(p, end, delims, field_begin, field_end)) {
+               next_field(p, end, delim, field_begin, field_end)) {
             int dest = out_col[pheno_col];
             if (compute_offset || dest >= 0) {
-                double value = parse_double_field(field_begin, field_end);
+                double value = parse_count_field(field_begin, field_end);
                 if (compute_offset) {
                     sum += value;
                 }
