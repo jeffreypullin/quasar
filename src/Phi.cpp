@@ -18,6 +18,7 @@
 #include <Eigen/Dense>
 #include <boost/math/special_functions/digamma.hpp>
 #include <boost/math/special_functions/trigamma.hpp>
+#include <cmath>
 #include <iostream>
 #include <brent_fmin.hpp>
 
@@ -54,13 +55,20 @@ double estimate_phi_ml(Eigen::VectorXd y, Eigen::VectorXd mu, bool& phi_converge
     int max_iter = 20;
     double tol = 1e-5;
     
+    phi_converged = false;
     double phi, theta;
     theta = y.size() / (y.array() / mu.array() - 1).square().sum();
+   
+    // trigamma(theta) overflows a double for theta below ~1e-154.
+    constexpr double theta_min = 1e-8;
+    if (!std::isfinite(theta) || theta < theta_min) {
+        theta = theta_min;
+    }
 
     double delta = 1;
     for (int i = 0; i < max_iter; ++i) {
        
-        theta = std::abs(theta);
+        theta = std::max(std::abs(theta), theta_min);
         delta = theta_score(y, mu, theta) / theta_info(y, mu, theta);
         theta += delta;
 
@@ -112,4 +120,3 @@ double estimate_phi_apl(Eigen::VectorXd y, Eigen::VectorXd mu, const Eigen::Matr
     }
     return phi;
 }
-
