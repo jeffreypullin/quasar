@@ -406,7 +406,7 @@ When \(K > 1\), `snp_x_all_acat_pvalue` is an ACAT combination of the per-covari
 |`--interaction` | STRING | Optional | Comma-separated covariate column names for interaction-QTL testing. Each name must be a column header in the covariate data. |
 |`--discretise-cells` | NUMBER | Optional | Target cells per within-donor quantile bin for single-cell interaction (`p_glmm_sc`, one `--interaction` covariate). Form BW/`_sq` on cells, then collapse to quantile groups before fitting; bin count per donor is \(\mathrm{clip}(\lfloor n_d/m\rfloor,\,2,\,50)\). Default: 0 (off). |
 |`--model` | STRING | Required | The model used to residualise phenotype data. One of: `lm`, `lm_cw`, `lmm`, `p_glm`, `nb_glm`, `p_glmm`, `p_glmm_id`, `nb_glmm`, `p_glmm_sc`, `lmm_sc`. |
-|`--window_size` | NUMBER | Optional | The size of the cis window in base pairs. Default: 1000000 |
+|`-w/--window` | NUMBER | Optional | The size of the cis window in base pairs. Default: 1000000 |
 |`--min-maf` | NUMBER | Optional | Drop variants with minor allele frequency below this value. Default: 0.05. Use 0 to keep every variant |
 |`--use-apl` | FLAG | Optional | Use Cox-Reid adjusted profile likelihood when estimating negative binomial dispersion |
 |`--verbose` | FLAG | Optional | Write additional information to the console |
