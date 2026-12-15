@@ -98,12 +98,14 @@ void score_test(Params& params, ModelFit& model_fit, GenoData& geno_data, PhenoD
         const Eigen::MatrixXd& G_slice = G.middleCols(window_start, window_n);
 
         if (params.verbose) {
-            if (mode == "cis") {
+            if (mode == "cis" && window_n == 0) {
+                std::cout << "Processing 0 SNPs for " << pheno_data.pheno_ids[i] << std::endl;
+            } else if (mode == "cis") {
                 std::cout << "Processing " << window_n << 
                     " SNPs for " << pheno_data.pheno_ids[i] <<
                     " in region: " << geno_data.chrom[window_start] <<
                     ":" << geno_data.pos[window_start] <<
-                    "-" <<  geno_data.pos[window_end] << std::endl;
+                    "-" <<  geno_data.pos[window_end - 1] << std::endl;
             } else {
                 std::cout << "Processing SNPs for " << pheno_data.pheno_ids[i] << std::endl;
             }
@@ -184,7 +186,7 @@ void score_test(Params& params, ModelFit& model_fit, GenoData& geno_data, PhenoD
             }
 
             // Exclude variants in the cis window when in trans mode.
-            if (mode_trans && chrom == geno_data.chrom[k] && k < cis_window_end && k > cis_window_start) {
+            if (mode_trans && chrom == geno_data.chrom[k] && k < cis_window_end && k >= cis_window_start) {
                 continue;
             }
 
