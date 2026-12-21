@@ -16,6 +16,7 @@
 */
 
 #include "Data.hpp"
+#include "Windows.hpp"
 #include "Utils.hpp"
 #include "QTLMappingUtils.hpp"
 
@@ -731,46 +732,25 @@ void PhenoData::slice_ids(const std::vector<std::string>& ids) {
 
 void PhenoData::construct_windows(GenoData& geno_data, int window_size, bool verbose) {
 
+    const std::vector<int>& g_chr_vec = geno_data.chrom;
+    const std::vector<int>& g_pos_vec = geno_data.pos;
+    const std::unordered_set<int> geno_chroms(g_chr_vec.begin(), g_chr_vec.end());
+
     for (size_t i = 0; i < n_pheno; ++i) {
 
-        int window_start = 0;
-        int window_end = 0; 
-        int window_n = 0;
-        
-        int chr_f = chrom[i];
-        int start_pos_f = start[i];
-        int end_pos_f = end[i];
+        const long lo = static_cast<long>(start[i]) - window_size;
+        const long hi = static_cast<long>(end[i]) + window_size;
+        const std::pair<int, int> window =
+            find_cis_window(g_chr_vec, g_pos_vec, chrom[i], lo, hi);
+        const int window_start = window.first;
+        const int window_end = window.second;
+        const int window_n = window_end - window_start;
 
-        std::vector<int> g_chr_vec = geno_data.chrom;
-        std::vector<int> g_pos_vec = geno_data.pos;
-        for (size_t j = 0; j < geno_data.n_snps - 1; ++j) {
-            if (g_chr_vec[j] == chr_f) {
-
-                if (window_start == 0 && g_pos_vec[j] >= start_pos_f - window_size) {
-                    window_start = j;
-                }
-                if (g_pos_vec[j] > end_pos_f + window_size) {
-                    window_end = j;
-                    break;
-                }
-            }
+        // Only warn for chromosomes present in the genotype data, so that a
+        // single-chromosome genotype file does not warn for every other feature.
+        if (window_n == 0 && verbose && geno_chroms.count(chrom[i]) > 0) {
+            std::cout << "Warning: No variants found in window for feature " << pheno_ids[i] << std::endl;
         }
-
-        if (window_start == 0 && window_end == 0) {
-            if (verbose && g_chr_vec[0] == chr_f) {
-                std::cout << "Warning: No variants found in window for feature " << pheno_ids[i] << std::endl;
-            }
-        } else if (window_end == 0) {
-            int index_last_on_chr = -1;
-            for (size_t k = 0; k < geno_data.n_snps - 1; ++k) {
-                if (g_chr_vec[k] == chr_f) {
-                    index_last_on_chr = k;
-                }
-            }
-            window_end = index_last_on_chr;
-        }
-
-        window_n = window_end - window_start;
 
         this->window_start.push_back(window_start);
         this->window_end.push_back(window_end);
