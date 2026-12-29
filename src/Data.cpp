@@ -33,6 +33,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <utility>
 
 void PhenoData::read_pheno_data(const std::string& mode) {
 
@@ -234,6 +235,8 @@ void PhenoData::prepare_sc_pheno_data() {
     }
 
     n_samples = sample_ids.size();
+    sc_row_map.clear();
+    n_cells_before_align = 0;
 
     file.close();
 
@@ -407,6 +410,93 @@ void PhenoData::filter_pheno_ids(const std::vector<std::string>& ids) {
     std::cout << "Filtered to " << format_with_commas(n_pheno) << " requested phenotypes." << std::endl;
 }
 
+void PhenoData::plan_sc_rows(const std::vector<std::string>& keep_samples,
+                            const CovData* sc_cov) {
+
+    std::unordered_map<std::string, size_t> sample_index;
+    sample_index.reserve(sample_ids.size());
+    for (size_t i = 0; i < sample_ids.size(); ++i) {
+        sample_index[sample_ids[i]] = i;
+    }
+
+    std::vector<size_t> block_starts(sample_ids.size());
+    size_t running = 0;
+    for (size_t i = 0; i < cell_counts.size(); ++i) {
+        block_starts[i] = running;
+        running += static_cast<size_t>(cell_counts[i]);
+    }
+
+    std::unordered_map<std::string, size_t> cov_sample_index;
+    std::vector<size_t> cov_block_starts;
+    if (sc_cov != nullptr) {
+        for (size_t i = 0; i < sc_cov->sample_ids.size(); ++i) {
+            cov_sample_index[sc_cov->sample_ids[i]] = i;
+        }
+        cov_block_starts.resize(sc_cov->cell_counts.size());
+        size_t cov_running = 0;
+        for (size_t i = 0; i < sc_cov->cell_counts.size(); ++i) {
+            cov_block_starts[i] = cov_running;
+            cov_running += static_cast<size_t>(sc_cov->cell_counts[i]);
+        }
+    }
+
+    sc_row_map.assign(n_cells, -1);
+    std::vector<int> new_cell_counts;
+    std::vector<std::string> new_cell_ids;
+    size_t dest = 0;
+    n_cells_before_align = 0;
+
+    for (const auto& sample_id : keep_samples) {
+        auto it = sample_index.find(sample_id);
+        if (it == sample_index.end()) {
+            std::cerr << "Error: Sample ID " << sample_id << " not found in phenotype data." << std::endl;
+            exit(1);
+        }
+        const size_t idx = it->second;
+        const size_t start = block_starts[idx];
+        const int count = cell_counts[idx];
+        n_cells_before_align += static_cast<size_t>(count);
+
+        std::unordered_set<std::string> cov_ids;
+        if (sc_cov != nullptr) {
+            const size_t c_idx = cov_sample_index[sample_id];
+            const size_t c_start = cov_block_starts[c_idx];
+            for (int j = 0; j < sc_cov->cell_counts[c_idx]; ++j) {
+                const std::string& cid = sc_cov->cell_ids[c_start + static_cast<size_t>(j)];
+                if (!cov_ids.insert(cid).second) {
+                    std::cerr << "Error: Duplicate cell_id '" << cid
+                              << "' within sample '" << sc_cov->sample_ids[c_idx]
+                              << "' in covariate data." << std::endl;
+                    exit(1);
+                }
+            }
+        }
+
+        int kept = 0;
+        for (int j = 0; j < count; ++j) {
+            const size_t file_row = start + static_cast<size_t>(j);
+            if (sc_cov != nullptr && cov_ids.find(cell_ids[file_row]) == cov_ids.end()) {
+                continue;
+            }
+            sc_row_map[file_row] = static_cast<int>(dest++);
+            new_cell_ids.push_back(cell_ids[file_row]);
+            ++kept;
+        }
+        new_cell_counts.push_back(kept);
+    }
+
+    if (sc_cov != nullptr && dest == 0) {
+        std::cerr << "Error: No overlapping cell_ids between phenotype and covariate data after alignment." << std::endl;
+        exit(1);
+    }
+
+    sample_ids = keep_samples;
+    cell_counts = std::move(new_cell_counts);
+    cell_ids = std::move(new_cell_ids);
+    n_samples = sample_ids.size();
+    n_cells = dest;
+}
+
 void PhenoData::read_sc_pheno_data(bool compute_offset) {
 
     std::ifstream file(pheno_file);
@@ -423,6 +513,13 @@ void PhenoData::read_sc_pheno_data(bool compute_offset) {
     const char delim_str[2] = {delim, '\0'};
     std::vector<std::string> tokens = string_split(line, delim_str);
     size_t total_pheno_cols = tokens.size() - 2;
+
+    if (sc_row_map.empty()) {
+        sc_row_map.resize(n_cells);
+        for (size_t i = 0; i < n_cells; ++i) {
+            sc_row_map[i] = static_cast<int>(i);
+        }
+    }
 
     sc_data = Eigen::MatrixXd(n_cells, n_pheno);
     if (compute_offset) {
@@ -481,19 +578,24 @@ void PhenoData::read_sc_pheno_data(bool compute_offset) {
             exit(1);
         }
 
+        const int dest_row = sc_row_map[row];
         double sum = 0.0;
         size_t pheno_col = 0;
-        while (pheno_col < last_needed_col &&
-               next_field(p, end, delim, field_begin, field_end)) {
-            int dest = out_col[pheno_col];
-            if (compute_offset || dest >= 0) {
-                double value = parse_count_field(field_begin, field_end);
+        while (pheno_col < last_needed_col) {
+            const int dest = out_col[pheno_col];
+            if (dest_row >= 0 && (compute_offset || dest >= 0)) {
+                double value = 0.0;
+                if (!next_count(p, end, delim, value)) {
+                    break;
+                }
                 if (compute_offset) {
                     sum += value;
                 }
                 if (dest >= 0) {
-                    sc_data(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(dest)) = value;
+                    sc_data(static_cast<Eigen::Index>(dest_row), static_cast<Eigen::Index>(dest)) = value;
                 }
+            } else if (!next_field(p, end, delim, field_begin, field_end)) {
+                break;
             }
             ++pheno_col;
         }
@@ -503,11 +605,11 @@ void PhenoData::read_sc_pheno_data(bool compute_offset) {
             exit(1);
         }
 
-        if (compute_offset) {
+        if (compute_offset && dest_row >= 0) {
             if (sum <= 0.0) {
-                offset(static_cast<Eigen::Index>(row)) = 0.0;
+                offset(static_cast<Eigen::Index>(dest_row)) = 0.0;
             } else {
-                offset(static_cast<Eigen::Index>(row)) = std::log(sum);
+                offset(static_cast<Eigen::Index>(dest_row)) = std::log(sum);
             }
         }
         row++;
@@ -516,7 +618,7 @@ void PhenoData::read_sc_pheno_data(bool compute_offset) {
     file.close();
 
     std::cout << "Read " << format_with_commas(n_pheno) << " phenotypes for "
-        << format_with_commas(n_cells) << " cells in phenotype file." << std::endl;
+        << format_with_commas(sc_row_map.size()) << " cells in phenotype file." << std::endl;
 }
 
 void PhenoData::write_pheno_data(std::string out_file) {
@@ -601,6 +703,10 @@ void PhenoData::slice_sc_samples(std::vector<std::string>& sample_ids) {
         new_n_cells += static_cast<size_t>(count);
     }
 
+    if (sample_ids.size() == this->sample_ids.size() && sample_ids == this->sample_ids) {
+        return;
+    }
+
     Eigen::MatrixXd new_sc_data(new_n_cells, n_pheno);
     const bool has_offset = offset.size() > 0;
     Eigen::VectorXd new_offset;
@@ -629,10 +735,10 @@ void PhenoData::slice_sc_samples(std::vector<std::string>& sample_ids) {
         }
     }
 
-    this->sc_data = new_sc_data;
-    this->offset = new_offset;
+    this->sc_data = std::move(new_sc_data);
+    this->offset = std::move(new_offset);
     this->sample_ids = sample_ids;
-    this->cell_counts = new_cell_counts;
+    this->cell_counts = std::move(new_cell_counts);
     if (!cell_ids.empty()) {
         this->cell_ids = std::move(new_cell_ids);
     } else {
@@ -1207,6 +1313,10 @@ void CovData::slice_sc_samples(std::vector<std::string>& sample_ids) {
         new_n_cells += static_cast<size_t>(count);
     }
 
+    if (sample_ids.size() == this->sample_ids.size() && sample_ids == this->sample_ids) {
+        return;
+    }
+
     Eigen::MatrixXd new_sc_data(new_n_cells, n_cov);
     std::vector<std::string> new_cell_ids;
     new_cell_ids.reserve(new_n_cells);
@@ -1225,9 +1335,9 @@ void CovData::slice_sc_samples(std::vector<std::string>& sample_ids) {
         }
     }
 
-    this->sc_data = new_sc_data;
+    this->sc_data = std::move(new_sc_data);
     this->sample_ids = sample_ids;
-    this->cell_counts = new_cell_counts;
+    this->cell_counts = std::move(new_cell_counts);
     this->cell_ids = std::move(new_cell_ids);
 
     n_samples = sample_ids.size();
@@ -1236,7 +1346,9 @@ void CovData::slice_sc_samples(std::vector<std::string>& sample_ids) {
 
 size_t align_sc_cell_ids(PhenoData& pheno_data, CovData& cov_data) {
 
-    const size_t pheno_before = pheno_data.n_cells;
+    const size_t pheno_before = (pheno_data.n_cells_before_align > 0)
+        ? pheno_data.n_cells_before_align
+        : pheno_data.n_cells;
 
     if (pheno_data.cell_ids.size() != pheno_data.n_cells || cov_data.cell_ids.size() != cov_data.n_cells) {
         std::cerr << "Error: cell_ids length does not match n_cells; cannot align cell_ids." << std::endl;
@@ -1295,12 +1407,25 @@ size_t align_sc_cell_ids(PhenoData& pheno_data, CovData& cov_data) {
         exit(1);
     }
 
+    if (pheno_data.cell_ids == cov_data.cell_ids) {
+        double percent_retained = (pheno_before == 0) ? 0.0 : (static_cast<double>(kept_total) / pheno_before) * 100.0;
+        std::cout << "Aligned cell IDs between phenotype and covariate data.\n"
+                  << "Retained " << std::fixed << std::setprecision(0) << percent_retained << "%"
+                  << " of phenotype cells." << std::endl;
+        std::cout << std::defaultfloat << std::setprecision(6);
+        return kept_total;
+    }
+
     // Second pass: construct aligned/filtered matrices in phenotype order.
-    Eigen::MatrixXd new_pheno_sc(kept_total, pheno_data.n_pheno);
+    const bool keep_pheno = (kept_total == pheno_data.n_cells);
+    Eigen::MatrixXd new_pheno_sc;
     const bool has_offset = pheno_data.offset.size() > 0;
     Eigen::VectorXd new_offset;
-    if (has_offset) {
-        new_offset.resize(static_cast<Eigen::Index>(kept_total));
+    if (!keep_pheno) {
+        new_pheno_sc.resize(static_cast<Eigen::Index>(kept_total), static_cast<Eigen::Index>(pheno_data.n_pheno));
+        if (has_offset) {
+            new_offset.resize(static_cast<Eigen::Index>(kept_total));
+        }
     }
     Eigen::MatrixXd new_cov(kept_total, cov_data.n_cov);
     std::vector<std::string> new_cell_ids;
@@ -1328,9 +1453,11 @@ size_t align_sc_cell_ids(PhenoData& pheno_data, CovData& cov_data) {
             }
             const size_t c_row = c_start + static_cast<size_t>(it->second);
 
-            new_pheno_sc.row(out) = pheno_data.sc_data.row(static_cast<Eigen::Index>(p_row));
-            if (has_offset) {
-                new_offset(static_cast<Eigen::Index>(out)) = pheno_data.offset(static_cast<Eigen::Index>(p_row));
+            if (!keep_pheno) {
+                new_pheno_sc.row(out) = pheno_data.sc_data.row(static_cast<Eigen::Index>(p_row));
+                if (has_offset) {
+                    new_offset(static_cast<Eigen::Index>(out)) = pheno_data.offset(static_cast<Eigen::Index>(p_row));
+                }
             }
             new_cov.row(out) = cov_data.sc_data.row(static_cast<Eigen::Index>(c_row));
             new_cell_ids.push_back(cid);
@@ -1343,15 +1470,17 @@ size_t align_sc_cell_ids(PhenoData& pheno_data, CovData& cov_data) {
         exit(1);
     }
 
-    pheno_data.sc_data = new_pheno_sc;
-    pheno_data.offset = new_offset;
-    pheno_data.cell_ids = new_cell_ids;
-    pheno_data.cell_counts = new_cell_counts;
-    pheno_data.n_cells = kept_total;
+    if (!keep_pheno) {
+        pheno_data.sc_data = std::move(new_pheno_sc);
+        pheno_data.offset = std::move(new_offset);
+        pheno_data.cell_ids = new_cell_ids;
+        pheno_data.cell_counts = new_cell_counts;
+        pheno_data.n_cells = kept_total;
+    }
 
-    cov_data.sc_data = new_cov;
-    cov_data.cell_ids = new_cell_ids;
-    cov_data.cell_counts = new_cell_counts;
+    cov_data.sc_data = std::move(new_cov);
+    cov_data.cell_ids = std::move(new_cell_ids);
+    cov_data.cell_counts = std::move(new_cell_counts);
     cov_data.n_cells = kept_total;
 
     double percent_retained = (pheno_before == 0) ? 0.0 : (static_cast<double>(kept_total) / pheno_before) * 100.0;

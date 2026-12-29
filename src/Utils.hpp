@@ -67,4 +67,45 @@ inline double parse_count_field(const char* begin, const char* end) {
   return parse_double_field(begin, end);
 }
 
+// Scan and convert one count field. Fast-path single digits and digit+".0";
+// otherwise leave the cursor at the token start and use the general scanners.
+inline bool next_count(const char*& p, const char* end, char delim, double& value) {
+  if (p >= end) {
+    return false;
+  }
+  const char* start = p;
+  if (*p >= '0' && *p <= '9') {
+    const char digit = *p;
+    const char* q = p + 1;
+    if (q == end || *q == delim) {
+      value = static_cast<double>(digit - '0');
+      p = q;
+      if (p < end) {
+        ++p;
+      }
+      return true;
+    }
+    if (end - start >= 3 && q[0] == '.' && q[1] == '0') {
+      const char* r = q + 2;
+      if (r == end || *r == delim) {
+        value = static_cast<double>(digit - '0');
+        p = r;
+        if (p < end) {
+          ++p;
+        }
+        return true;
+      }
+    }
+  }
+
+  p = start;
+  const char* field_begin = nullptr;
+  const char* field_end = nullptr;
+  if (!next_field(p, end, delim, field_begin, field_end)) {
+    return false;
+  }
+  value = parse_count_field(field_begin, field_end);
+  return true;
+}
+
 #endif

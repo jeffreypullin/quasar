@@ -22,6 +22,8 @@
 
 #include "Quasar.hpp"
 
+class CovData;
+
 class PhenoData {
 
     public:
@@ -31,12 +33,14 @@ class PhenoData {
       size_t n_pheno;
       size_t n_samples;
       size_t n_cells;
+      size_t n_cells_before_align = 0;
 
       std::vector<std::string> pheno_ids;
       std::vector<size_t> pheno_inds;
       std::vector<std::string> sample_ids;
       std::vector<std::string> cell_ids;
       std::vector<int> cell_counts;
+      std::vector<int> sc_row_map;
 
       Eigen::MatrixXd data;
       Eigen::MatrixXd sc_data;
@@ -72,6 +76,7 @@ class PhenoData {
       void filter_pheno_ids(const std::vector<std::string>& ids);
       void read_sc_pheno_data(bool compute_offset);
       void slice_sc_samples(std::vector<std::string>& sample_ids);
+      void plan_sc_rows(const std::vector<std::string>& sample_ids, const CovData* sc_cov);
       void read_anno_data(std::string anno_file);
 };
 

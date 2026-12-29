@@ -409,7 +409,6 @@ int main(int argc, char* argv[]) {
         if (result.count("pheno-ids")) {
             pheno_data.filter_pheno_ids(params.pheno_id_list);
         }
-        pheno_data.read_sc_pheno_data(params.model != "lmm_sc" && !use_offset_file);
     } else {
         pheno_data.read_pheno_data(params.mode);
     }
@@ -461,6 +460,9 @@ int main(int argc, char* argv[]) {
     }
 
     if (params.data_type == "single-cell") {
+        const CovData* sc_cov = (cov_data.cov_data_type == "single-cell") ? &cov_data : nullptr;
+        pheno_data.plan_sc_rows(int_sample_ids, sc_cov);
+        pheno_data.read_sc_pheno_data(params.model != "lmm_sc" && !use_offset_file);
         pheno_data.slice_sc_samples(int_sample_ids);
     } else {
         pheno_data.slice_samples(int_sample_ids);
