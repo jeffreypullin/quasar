@@ -71,6 +71,7 @@ int main(int argc, char* argv[]) {
         ("seed", "Random seed for genotype permutations", cxxopts::value<unsigned long long>(params.seed)->default_value("1"));
 
     options.add_options("hidden")
+        ("ablate-donor-acceleration", "", cxxopts::value<bool>(params.ablate_donor_acceleration))
         ("ablate-donor-totals", "", cxxopts::value<bool>(params.ablate_donor_totals))
         ("ablate-interaction-sq", "", cxxopts::value<bool>(params.ablate_interaction_sq));
 
@@ -113,6 +114,11 @@ int main(int argc, char* argv[]) {
         params.model != "nb_glmm") {
         std::cerr << "Invalid model specified. Please use 'lm', 'lm_cw', 'lmm', 'lmm_sc', 'p_glm', 'nb_glm', "
                   << "'p_glmm', 'p_glmm_sc', 'p_glmm_grm', 'p_glmm_id' or 'nb_glmm'." << std::endl;
+        exit(1);
+    }
+
+    if (params.ablate_donor_acceleration && (params.model != "p_glmm_sc" || params.do_interaction)) {
+        std::cerr << "Error: --ablate-donor-acceleration is only supported for main-effect p_glmm_sc." << std::endl;
         exit(1);
     }
 

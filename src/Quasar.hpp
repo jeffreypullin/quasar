@@ -71,6 +71,7 @@ struct Params {
 
     std::string out;
     bool verbose = false;
+    bool ablate_donor_acceleration = false;
     bool ablate_donor_totals = false;
     bool ablate_interaction_sq = false;
     int discretise_cells = 0;

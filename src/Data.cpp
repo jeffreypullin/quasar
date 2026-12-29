@@ -1407,6 +1407,14 @@ size_t align_sc_cell_ids(PhenoData& pheno_data, CovData& cov_data) {
         exit(1);
     }
 
+    for (size_t i = 0; i < new_cell_counts.size(); ++i) {
+        if (new_cell_counts[i] == 0) {
+            std::cerr << "Error: No overlapping cell_ids between phenotype and covariate data for sample '"
+                      << pheno_data.sample_ids[i] << "' after alignment." << std::endl;
+            exit(1);
+        }
+    }
+
     if (pheno_data.cell_ids == cov_data.cell_ids) {
         double percent_retained = (pheno_before == 0) ? 0.0 : (static_cast<double>(kept_total) / pheno_before) * 100.0;
         std::cout << "Aligned cell IDs between phenotype and covariate data.\n"

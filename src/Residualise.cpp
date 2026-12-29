@@ -28,6 +28,7 @@
 #include "NBGLM.hpp"
 #include "GLMM_GRM.hpp"
 #include "GLMM_SC.hpp"
+#include "GLMM_SC_Donor.hpp"
 #include "GLMM_SC_INT.hpp"
 #include "GLMM_SC_INT_MULTI.hpp"
 #include "NBGLMM.hpp"
@@ -39,10 +40,14 @@
 #include <string>
 #include <numeric>
 #include <algorithm>
+#include <cstdlib>
 #include <limits>
 #include <cmath>
 #include <boost/math/special_functions/beta.hpp>
 #include <boost/math/special_functions/gamma.hpp>
+
+void store_glmm_sc(const GLMM_SC& fit, int i, Eigen::MatrixXd& Y, ModelFit& model_fit);
+void store_glmm_sc(const GLMM_SC_Donor& fit, int i, Eigen::MatrixXd& Y, ModelFit& model_fit);
 
 void residualise(Params& params, ModelFit& model_fit, CovData& cov_data, PhenoData& pheno_data, GRM& grm, CellGroups& cell_groups) {
 
@@ -67,30 +72,30 @@ void residualise(Params& params, ModelFit& model_fit, CovData& cov_data, PhenoDa
     }
 
     Eigen::VectorXd& offset = pheno_data.offset;
-    Eigen::MatrixXd W(n_pheno, pheno_data.n_samples);
+    Eigen::MatrixXd& W = model_fit.W;
+    W.resize(n_pheno, pheno_data.n_samples);
 
-    std::vector<double> tr;
-    std::vector<double> tr_int;
-    std::vector<double> phi;
-    std::vector<double> sigma2;
-    std::vector<double> tau0;
-    std::vector<double> tau1;
-    std::vector<double> tau01;
+    std::vector<double>& tr = model_fit.tr;
+    std::vector<double>& phi = model_fit.phi;
+    std::vector<double>& sigma2 = model_fit.sigma2;
+    std::vector<double>& tau0 = model_fit.tau0;
+    std::vector<double>& tau1 = model_fit.tau1;
+    std::vector<double>& tau01 = model_fit.tau01;
 
-    std::vector<bool> glm_converged;
-    std::vector<bool> phi_converged;
-    std::vector<bool> glmm_converged;
-    std::vector<bool> lmm_converged;
-    std::vector<Eigen::MatrixXd> XtWX_inv_vec;
-    std::vector<Eigen::VectorXd> Xty_res_vec;
-    std::vector<Eigen::MatrixXd> XtWZ_vec;
-    std::vector<Eigen::VectorXd> ZtSigma_invZ_diag_vec;
-    std::vector<Eigen::MatrixXd> ZtSigma_invX_vec;
-    std::vector<Eigen::MatrixXd> XtSigma_invX_inv_vec;
-    std::vector<Eigen::MatrixXd> ZtASigma_invAZ_vec;
-    std::vector<std::vector<Eigen::MatrixXd>> ZtAkSigma_invX_vec;
-    std::vector<Eigen::MatrixXd> ZtAy_res_vec;
-    std::vector<std::vector<Eigen::MatrixXd>> XtWAkZ_vec;
+    std::vector<bool>& glm_converged = model_fit.glm_converged;
+    std::vector<bool>& phi_converged = model_fit.phi_converged;
+    std::vector<bool>& glmm_converged = model_fit.glmm_converged;
+    std::vector<bool>& lmm_converged = model_fit.lmm_converged;
+    std::vector<Eigen::MatrixXd>& XtWX_inv_vec = model_fit.XtWX_inv_vec;
+    std::vector<Eigen::VectorXd>& Xty_res_vec = model_fit.Xty_res_vec;
+    std::vector<Eigen::MatrixXd>& XtWZ_vec = model_fit.XtWZ_vec;
+    std::vector<Eigen::VectorXd>& ZtSigma_invZ_diag_vec = model_fit.ZtSigma_invZ_diag_vec;
+    std::vector<Eigen::MatrixXd>& ZtSigma_invX_vec = model_fit.ZtSigma_invX_vec;
+    std::vector<Eigen::MatrixXd>& XtSigma_invX_inv_vec = model_fit.XtSigma_invX_inv_vec;
+    std::vector<Eigen::MatrixXd>& ZtASigma_invAZ_vec = model_fit.ZtASigma_invAZ_vec;
+    std::vector<std::vector<Eigen::MatrixXd>>& ZtAkSigma_invX_vec = model_fit.ZtAkSigma_invX_vec;
+    std::vector<Eigen::MatrixXd>& ZtAy_res_vec = model_fit.ZtAy_res_vec;
+    std::vector<std::vector<Eigen::MatrixXd>>& XtWAkZ_vec = model_fit.XtWAkZ_vec;
     std::vector<std::vector<Eigen::MatrixXd>> XtWX_inv_g_vec;
     std::vector<std::vector<Eigen::VectorXd>> Xty_res_g_vec;
     std::vector<std::vector<Eigen::MatrixXd>> XtWZ_g_vec;
@@ -159,44 +164,55 @@ void residualise(Params& params, ModelFit& model_fit, CovData& cov_data, PhenoDa
             }
         }
 
-        const bool collapse_donors = !params.ablate_donor_totals &&
-            covariates_constant_within_donor(X, ns, cum_ns_sc);
+        const bool use_donors = !params.ablate_donor_acceleration && !params.ablate_donor_totals;
+        const bool collapse_donors = use_donors && covariates_constant_within_donor(X, ns, cum_ns_sc);
+        const bool accelerate_donors = use_donors && !collapse_donors && cell_groups.n_groups == 0;
+        const bool cell_level = !collapse_donors && !accelerate_donors;
         Eigen::MatrixXd X_d;
-        Eigen::VectorXd offset_d;
-        Eigen::VectorXd ns_d;
-        if (collapse_donors) {
-            X_d = donor_covariates(X, ns, cum_ns_sc);
-            offset_d = donor_offsets(offset, ns, cum_ns_sc);
-            ns_d = Eigen::VectorXd::Ones(ns.size());
-        }
 
         std::cout <<"\nFitting single-cell Poisson GLMMs..." << std::endl;
+
+        if (accelerate_donors) {
+            DonorDesign design(X, offset, ns);
+            for (int i = 0; i < n_pheno; ++i) {
+                GLMM_SC_Donor p_glmm_sc(design, pheno_data.sc_data.col(i));
+                p_glmm_sc.fit();
+
+                store_glmm_sc(p_glmm_sc, i, Y, model_fit);
+            }
+        }
+
         if (collapse_donors) {
             std::cout << "Covariates are constant within donor, collapsing to donor totals..." << std::endl;
+            X_d = donor_covariates(X, ns, cum_ns_sc);
+            Eigen::VectorXd offset_d = donor_offsets(offset, ns, cum_ns_sc);
+            Eigen::VectorXd ns_d = Eigen::VectorXd::Ones(ns.size());
+            for (int i = 0; i < n_pheno; ++i) {
+                auto poisson = std::unique_ptr<Family>(new Poisson());
+                Eigen::VectorXd y_d = donor_totals(pheno_data.sc_data.col(i), ns, cum_ns_sc);
+                GLMM_SC p_glmm_sc(X_d, y_d, offset_d, std::move(poisson), ns_d);
+                p_glmm_sc.fit();
+
+                store_glmm_sc(p_glmm_sc, i, Y, model_fit);
+            }
         }
-        for (int i = 0; i < n_pheno; ++i) {
 
-            auto poisson = std::unique_ptr<Family>(new Poisson());
-            Eigen::MatrixXd& X_fit = collapse_donors ? X_d : X;
-            Eigen::VectorXd& offset_fit = collapse_donors ? offset_d : offset;
-            Eigen::VectorXd& ns_fit = collapse_donors ? ns_d : ns;
-            Eigen::VectorXd y_fit = collapse_donors
-                ? donor_totals(pheno_data.sc_data.col(i), ns, cum_ns_sc)
-                : Eigen::VectorXd(pheno_data.sc_data.col(i));
-            GLMM_SC p_glmm_sc(X_fit, y_fit, offset_fit, std::move(poisson), ns_fit);
-            p_glmm_sc.fit();
+        if (cell_level) {
+            if (params.ablate_donor_acceleration) {
+                std::cout << "Forcing per-cell computation for null fits." << std::endl;
+            }
+            for (int i = 0; i < n_pheno; ++i) {
+                auto poisson = std::unique_ptr<Family>(new Poisson());
+                Eigen::VectorXd y = pheno_data.sc_data.col(i);
+                GLMM_SC p_glmm_sc(X, y, offset, std::move(poisson), ns);
+                p_glmm_sc.fit();
 
-            Y.col(i) = p_glmm_sc.y_out;
-            W.row(i) = p_glmm_sc.mu_out;
-            XtWX_inv_vec.push_back(p_glmm_sc.XtWX_inv);
-            Xty_res_vec.push_back(p_glmm_sc.Xty_res);
-            XtWZ_vec.push_back(p_glmm_sc.XtWZ);
-            ZtSigma_invZ_diag_vec.push_back(p_glmm_sc.ZtSigma_invZ_diag);
-            ZtSigma_invX_vec.push_back(p_glmm_sc.ZtSigma_invX);
-            XtSigma_invX_inv_vec.push_back(p_glmm_sc.XtSigma_invX_inv);
+                store_glmm_sc(p_glmm_sc, i, Y, model_fit);
+            }
+        }
 
-            if (cell_groups.n_groups > 0) {
-                
+        if (cell_groups.n_groups > 0) {
+            for (int i = 0; i < n_pheno; ++i) {
                 const double nan_val = std::numeric_limits<double>::quiet_NaN();
                 std::vector<Eigen::MatrixXd> XtWX_inv_g(cell_groups.n_groups, Eigen::MatrixXd::Zero(c_sc, c_sc));
                 std::vector<Eigen::VectorXd> Xty_res_g(cell_groups.n_groups, Eigen::VectorXd::Zero(c_sc));
@@ -357,9 +373,6 @@ void residualise(Params& params, ModelFit& model_fit, CovData& cov_data, PhenoDa
                 sigma2_g_vec.push_back(sigma2_g);
                 glmm_converged_g_vec.push_back(converged_g);
             }
-
-            glmm_converged.push_back(p_glmm_sc.glmm_converged);
-            sigma2.push_back(p_glmm_sc.sigma2);
         }
         std::cout << "Null single-cell Poisson GLMMs fitted." << std::endl;
 
@@ -374,16 +387,7 @@ void residualise(Params& params, ModelFit& model_fit, CovData& cov_data, PhenoDa
             GLMM_SC p_glmm_id(X, y, offset, std::move(poisson), ns_id);
             p_glmm_id.fit();
 
-            Y.col(i) = p_glmm_id.y_out;
-            W.row(i) = p_glmm_id.mu_out;
-            XtWX_inv_vec.push_back(p_glmm_id.XtWX_inv);
-            Xty_res_vec.push_back(p_glmm_id.Xty_res);
-            XtWZ_vec.push_back(p_glmm_id.XtWZ);
-            ZtSigma_invZ_diag_vec.push_back(p_glmm_id.ZtSigma_invZ_diag);
-            ZtSigma_invX_vec.push_back(p_glmm_id.ZtSigma_invX);
-            XtSigma_invX_inv_vec.push_back(p_glmm_id.XtSigma_invX_inv);
-            glmm_converged.push_back(p_glmm_id.glmm_converged);
-            sigma2.push_back(p_glmm_id.sigma2);
+            store_glmm_sc(p_glmm_id, i, Y, model_fit);
         }
         std::cout << "Null Poisson GLMMs fitted." << std::endl;
 
@@ -748,30 +752,6 @@ void residualise(Params& params, ModelFit& model_fit, CovData& cov_data, PhenoDa
     
     }
 
-    model_fit.W = W;
-    model_fit.phi = phi;
-    model_fit.tr = tr;
-    model_fit.tr_int = tr_int;
-    model_fit.sigma2 = sigma2;
-    model_fit.tau0 = tau0;
-    model_fit.tau1 = tau1;
-    model_fit.tau01 = tau01;
-    model_fit.XtWX_inv_vec = XtWX_inv_vec;
-    model_fit.Xty_res_vec = Xty_res_vec;
-    model_fit.XtWZ_vec = XtWZ_vec;
-    model_fit.ZtSigma_invZ_diag_vec = ZtSigma_invZ_diag_vec;
-    model_fit.ZtSigma_invX_vec = ZtSigma_invX_vec;
-    model_fit.XtSigma_invX_inv_vec = XtSigma_invX_inv_vec;
-    model_fit.ZtASigma_invAZ_vec = ZtASigma_invAZ_vec;
-    model_fit.ZtAkSigma_invX_vec = ZtAkSigma_invX_vec;
-    model_fit.ZtAy_res_vec = ZtAy_res_vec;
-    model_fit.XtWAkZ_vec = XtWAkZ_vec;
-
-    model_fit.phi_converged = phi_converged;
-    model_fit.glm_converged = glm_converged;
-    model_fit.glmm_converged = glmm_converged;
-    model_fit.lmm_converged = lmm_converged;
-
     if (cell_groups.n_groups > 0) {
         model_fit.n_groups = cell_groups.n_groups;
         model_fit.group_ids = cell_groups.group_ids;
@@ -816,4 +796,30 @@ double compute_r_approx(
     double c = ((2 * tr_WPwWPw) * tr_P) / pow(tr_WPw, 3);
 
     return a - b + c;
+}
+
+void store_glmm_sc(const GLMM_SC& fit, int i, Eigen::MatrixXd& Y, ModelFit& model_fit) {
+    Y.col(i) = fit.y_out;
+    model_fit.W.row(i) = fit.mu_out;
+    model_fit.XtWX_inv_vec.push_back(fit.XtWX_inv);
+    model_fit.Xty_res_vec.push_back(fit.Xty_res);
+    model_fit.XtWZ_vec.push_back(fit.XtWZ);
+    model_fit.ZtSigma_invZ_diag_vec.push_back(fit.ZtSigma_invZ_diag);
+    model_fit.ZtSigma_invX_vec.push_back(fit.ZtSigma_invX);
+    model_fit.XtSigma_invX_inv_vec.push_back(fit.XtSigma_invX_inv);
+    model_fit.glmm_converged.push_back(fit.glmm_converged);
+    model_fit.sigma2.push_back(fit.sigma2);
+}
+
+void store_glmm_sc(const GLMM_SC_Donor& fit, int i, Eigen::MatrixXd& Y, ModelFit& model_fit) {
+    Y.col(i) = fit.y_out;
+    model_fit.W.row(i) = fit.mu_out;
+    model_fit.XtWX_inv_vec.push_back(fit.XtWX_inv);
+    model_fit.Xty_res_vec.push_back(fit.Xty_res);
+    model_fit.XtWZ_vec.push_back(fit.XtWZ);
+    model_fit.ZtSigma_invZ_diag_vec.push_back(fit.ZtSigma_invZ_diag);
+    model_fit.ZtSigma_invX_vec.push_back(fit.ZtSigma_invX);
+    model_fit.XtSigma_invX_inv_vec.push_back(fit.XtSigma_invX_inv);
+    model_fit.glmm_converged.push_back(fit.glmm_converged);
+    model_fit.sigma2.push_back(fit.sigma2);
 }
