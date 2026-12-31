@@ -30,12 +30,12 @@
 #include "GLMM_SC.hpp"
 #include "GLMM_SC_Donor.hpp"
 #include "GLMM_SC_INT.hpp"
+#include "GLMM_SC_INT_Donor.hpp"
 #include "GLMM_SC_INT_MULTI.hpp"
 #include "NBGLMM.hpp"
 #include "Phi.hpp"
 
 #include <iostream>
-#include <fstream>
 #include <vector>
 #include <string>
 #include <numeric>
@@ -48,6 +48,11 @@
 
 void store_glmm_sc(const GLMM_SC& fit, int i, Eigen::MatrixXd& Y, ModelFit& model_fit);
 void store_glmm_sc(const GLMM_SC_Donor& fit, int i, Eigen::MatrixXd& Y, ModelFit& model_fit);
+
+// These move the larger summaries out of the interaction fit.
+void store_glmm_sc_int(GLMM_SC_INT& fit, int i, Eigen::MatrixXd& Y, ModelFit& model_fit);
+void store_glmm_sc_int(GLMM_SC_INT_Donor& fit, int i, Eigen::MatrixXd& Y, ModelFit& model_fit);
+void store_glmm_sc_int(GLMM_SC_INT_MULTI& fit, int i, Eigen::MatrixXd& Y, ModelFit& model_fit);
 
 void residualise(Params& params, ModelFit& model_fit, CovData& cov_data, PhenoData& pheno_data, GRM& grm, CellGroups& cell_groups) {
 
@@ -395,77 +400,45 @@ void residualise(Params& params, ModelFit& model_fit, CovData& cov_data, PhenoDa
 
         std::cout <<"\nFitting null random slope single-cell Poisson GLMMs..." << std::endl;
         const size_t K = cov_data.interaction_inds.size();
-        Eigen::MatrixXd X_int(X.rows(), static_cast<Eigen::Index>(K));
-        for (size_t k = 0; k < K; ++k) {
-            X_int.col(static_cast<Eigen::Index>(k)) = cov_data.sc_data.col(cov_data.interaction_inds[k]);
+        const bool use_donors = cell_groups.n_groups == 0 &&
+            !params.ablate_donor_acceleration && !params.ablate_donor_totals;
+        Eigen::MatrixXd X_int;
+        if (K != 1 && !use_donors) {
+            X_int.resize(X.rows(), static_cast<Eigen::Index>(K));
+            for (size_t k = 0; k < K; ++k) {
+                X_int.col(static_cast<Eigen::Index>(k)) = X.col(cov_data.interaction_inds[k]);
+            }
+        }
+        std::unique_ptr<DonorInteractionDesign> design;
+        if (use_donors) {
+            try {
+                design = std::make_unique<DonorInteractionDesign>(X, offset, ns, cov_data.interaction_inds);
+            } catch (const std::invalid_argument& error) {
+                std::cerr << "Error: " << error.what() << "." << std::endl;
+                std::exit(1);
+            }
         }
         for (int i = 0; i < n_pheno; ++i) {
 
-            Eigen::VectorXd y = pheno_data.sc_data.col(i);
-            auto poisson = std::unique_ptr<Family>(new Poisson());
+            auto y = pheno_data.sc_data.col(i);
 
-            if (K == 1) {
-                
-                Eigen::VectorXd x = cov_data.sc_data.col(cov_data.interaction_inds[0]);
-                GLMM_SC_INT p_glmm(X, y, x, offset, std::move(poisson), ns);
+            if (design) {
+                GLMM_SC_INT_Donor fit(*design, y);
+                fit.fit();
+                store_glmm_sc_int(fit, i, Y, model_fit);
+                if (K == 1) {
+                    tau1.push_back(fit.tau(2));
+                    tau01.push_back(fit.tau(1));
+                }
+            } else if (K == 1) {
+                auto x = X.col(cov_data.interaction_inds[0]);
+                GLMM_SC_INT p_glmm(X, y, x, offset, std::make_unique<Poisson>(), ns);
                 p_glmm.fit();
-
-                Y.col(i) = p_glmm.y_out;
-                W.row(i) = p_glmm.mu_out;
-                XtWX_inv_vec.push_back(p_glmm.XtWX_inv);
-                Xty_res_vec.push_back(p_glmm.Xty_res);
-                XtWZ_vec.push_back(p_glmm.XtWZ);
-                ZtSigma_invZ_diag_vec.push_back(p_glmm.ZtSigma_invZ_diag);
-                ZtSigma_invX_vec.push_back(p_glmm.ZtSigma_invX);
-                XtSigma_invX_inv_vec.push_back(p_glmm.XtSigma_invX_inv);
-
-                const Eigen::Index n_d = static_cast<Eigen::Index>(ns.size());
-                Eigen::MatrixXd ZtAy_res = Eigen::MatrixXd::Zero(n_d, 2);
-                ZtAy_res.col(0) = p_glmm.y_out;
-                ZtAy_res.col(1) = p_glmm.ZtDy_res;
-
-                Eigen::MatrixXd ZtASigma_invAZ = Eigen::MatrixXd::Zero(n_d, 4);
-                ZtASigma_invAZ.col(0) = p_glmm.ZtSigma_invZ_diag;
-                ZtASigma_invAZ.col(1) = p_glmm.ZtDSigma_invZ_diag;
-                ZtASigma_invAZ.col(2) = p_glmm.ZtDSigma_invZ_diag;
-                ZtASigma_invAZ.col(3) = p_glmm.ZtDSigma_invDZ_diag;
-
-                std::vector<Eigen::MatrixXd> ZtAkSigma_invX(2);
-                ZtAkSigma_invX[0] = p_glmm.ZtSigma_invX;
-                ZtAkSigma_invX[1] = p_glmm.ZtDSigma_invX;
-
-                std::vector<Eigen::MatrixXd> XtWAkZ(2);
-                XtWAkZ[0] = p_glmm.XtWZ;
-                XtWAkZ[1] = p_glmm.XtWDZ;
-
-                ZtASigma_invAZ_vec.push_back(ZtASigma_invAZ);
-                ZtAkSigma_invX_vec.push_back(ZtAkSigma_invX);
-                ZtAy_res_vec.push_back(ZtAy_res);
-                XtWAkZ_vec.push_back(XtWAkZ);
-                glmm_converged.push_back(p_glmm.glmm_converged);
-                tau0.push_back(p_glmm.tau(0));
-                tau1.push_back(p_glmm.tau(2));
-                tau01.push_back(p_glmm.tau(1));
-            
+                store_glmm_sc_int(p_glmm, i, Y, model_fit);
             } else {
-
-                GLMM_SC_INT_MULTI p_glmm(X, y, X_int, offset, std::move(poisson), ns);
+                GLMM_SC_INT_MULTI p_glmm(X, y, X_int, offset, std::make_unique<Poisson>(), ns);
                 p_glmm.fit();
-
-                Y.col(i) = p_glmm.y_out;
-                W.row(i) = p_glmm.mu_out;
-                XtWX_inv_vec.push_back(p_glmm.XtWX_inv);
-                Xty_res_vec.push_back(p_glmm.Xty_res);
-                XtWZ_vec.push_back(p_glmm.XtWZ);
-                ZtSigma_invZ_diag_vec.push_back(p_glmm.ZtSigma_invZ_diag);
-                ZtSigma_invX_vec.push_back(p_glmm.ZtSigma_invX);
-                XtSigma_invX_inv_vec.push_back(p_glmm.XtSigma_invX_inv);
-                ZtASigma_invAZ_vec.push_back(p_glmm.ZtASigma_invAZ);
-                ZtAkSigma_invX_vec.push_back(p_glmm.ZtAkSigma_invX);
-                ZtAy_res_vec.push_back(p_glmm.ZtAy_res);
-                XtWAkZ_vec.push_back(p_glmm.XtWAkZ);
-                glmm_converged.push_back(p_glmm.glmm_converged);
-                tau0.push_back(p_glmm.tau(0));
+                store_glmm_sc_int(p_glmm, i, Y, model_fit);
             }
         }
         std::cout << "Null random-slope single-cell Poisson GLMMs fitted." << std::endl;
@@ -822,4 +795,68 @@ void store_glmm_sc(const GLMM_SC_Donor& fit, int i, Eigen::MatrixXd& Y, ModelFit
     model_fit.XtSigma_invX_inv_vec.push_back(fit.XtSigma_invX_inv);
     model_fit.glmm_converged.push_back(fit.glmm_converged);
     model_fit.sigma2.push_back(fit.sigma2);
+}
+
+void store_glmm_sc_int(GLMM_SC_INT& fit, int i, Eigen::MatrixXd& Y, ModelFit& model_fit) {
+    Y.col(i) = fit.y_out;
+    model_fit.W.row(i) = fit.mu_out;
+    model_fit.XtWX_inv_vec.push_back(std::move(fit.XtWX_inv));
+    model_fit.Xty_res_vec.push_back(std::move(fit.Xty_res));
+    model_fit.XtSigma_invX_inv_vec.push_back(std::move(fit.XtSigma_invX_inv));
+    model_fit.glmm_converged.push_back(fit.glmm_converged);
+    model_fit.tau0.push_back(fit.tau(0));
+    model_fit.XtWZ_vec.push_back(fit.XtWZ);
+    model_fit.ZtSigma_invZ_diag_vec.push_back(fit.ZtSigma_invZ_diag);
+    model_fit.ZtSigma_invX_vec.push_back(fit.ZtSigma_invX);
+
+    const Eigen::Index n = fit.y_out.size();
+    Eigen::MatrixXd ZtAy_res(n, 2);
+    ZtAy_res.col(0) = fit.y_out;
+    ZtAy_res.col(1) = fit.ZtDy_res;
+    Eigen::MatrixXd ZtASigma_invAZ(n, 4);
+    ZtASigma_invAZ.col(0) = fit.ZtSigma_invZ_diag;
+    ZtASigma_invAZ.col(1) = fit.ZtDSigma_invZ_diag;
+    ZtASigma_invAZ.col(2) = fit.ZtDSigma_invZ_diag;
+    ZtASigma_invAZ.col(3) = fit.ZtDSigma_invDZ_diag;
+
+    model_fit.ZtASigma_invAZ_vec.push_back(std::move(ZtASigma_invAZ));
+    model_fit.ZtAkSigma_invX_vec.push_back({fit.ZtSigma_invX, fit.ZtDSigma_invX});
+    model_fit.ZtAy_res_vec.push_back(std::move(ZtAy_res));
+    model_fit.XtWAkZ_vec.push_back({fit.XtWZ, fit.XtWDZ});
+    model_fit.tau1.push_back(fit.tau(2));
+    model_fit.tau01.push_back(fit.tau(1));
+}
+
+void store_glmm_sc_int(GLMM_SC_INT_Donor& fit, int i, Eigen::MatrixXd& Y, ModelFit& model_fit) {
+    Y.col(i) = fit.y_out;
+    model_fit.W.row(i) = fit.mu_out;
+    model_fit.XtWX_inv_vec.push_back(std::move(fit.XtWX_inv));
+    model_fit.Xty_res_vec.push_back(std::move(fit.Xty_res));
+    model_fit.XtSigma_invX_inv_vec.push_back(std::move(fit.XtSigma_invX_inv));
+    model_fit.glmm_converged.push_back(fit.glmm_converged);
+    model_fit.tau0.push_back(fit.tau(0));
+    model_fit.XtWZ_vec.push_back(fit.XtWAkZ.front());
+    model_fit.ZtSigma_invZ_diag_vec.push_back(fit.ZtASigma_invAZ.col(0));
+    model_fit.ZtSigma_invX_vec.push_back(fit.ZtAkSigma_invX.front());
+    model_fit.ZtASigma_invAZ_vec.push_back(std::move(fit.ZtASigma_invAZ));
+    model_fit.ZtAkSigma_invX_vec.push_back(std::move(fit.ZtAkSigma_invX));
+    model_fit.ZtAy_res_vec.push_back(std::move(fit.ZtAy_res));
+    model_fit.XtWAkZ_vec.push_back(std::move(fit.XtWAkZ));
+}
+
+void store_glmm_sc_int(GLMM_SC_INT_MULTI& fit, int i, Eigen::MatrixXd& Y, ModelFit& model_fit) {
+    Y.col(i) = fit.y_out;
+    model_fit.W.row(i) = fit.mu_out;
+    model_fit.XtWX_inv_vec.push_back(std::move(fit.XtWX_inv));
+    model_fit.Xty_res_vec.push_back(std::move(fit.Xty_res));
+    model_fit.XtSigma_invX_inv_vec.push_back(std::move(fit.XtSigma_invX_inv));
+    model_fit.glmm_converged.push_back(fit.glmm_converged);
+    model_fit.tau0.push_back(fit.tau(0));
+    model_fit.XtWZ_vec.push_back(fit.XtWAkZ.front());
+    model_fit.ZtSigma_invZ_diag_vec.push_back(fit.ZtASigma_invAZ.col(0));
+    model_fit.ZtSigma_invX_vec.push_back(fit.ZtAkSigma_invX.front());
+    model_fit.ZtASigma_invAZ_vec.push_back(std::move(fit.ZtASigma_invAZ));
+    model_fit.ZtAkSigma_invX_vec.push_back(std::move(fit.ZtAkSigma_invX));
+    model_fit.ZtAy_res_vec.push_back(std::move(fit.ZtAy_res));
+    model_fit.XtWAkZ_vec.push_back(std::move(fit.XtWAkZ));
 }

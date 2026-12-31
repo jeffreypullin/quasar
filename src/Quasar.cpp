@@ -117,8 +117,8 @@ int main(int argc, char* argv[]) {
         exit(1);
     }
 
-    if (params.ablate_donor_acceleration && (params.model != "p_glmm_sc" || params.do_interaction)) {
-        std::cerr << "Error: --ablate-donor-acceleration is only supported for main-effect p_glmm_sc." << std::endl;
+    if (params.ablate_donor_acceleration && params.model != "p_glmm_sc") {
+        std::cerr << "Error: --ablate-donor-acceleration is only supported for p_glmm_sc." << std::endl;
         exit(1);
     }
 
@@ -512,6 +512,32 @@ int main(int argc, char* argv[]) {
     }
     std::cout << "Running analysis for " << int_sample_ids.size() << " common samples across data inputs." << std::endl;
 
+    const auto check_random_slope_contexts = [&] {
+        if (params.model != "p_glmm_sc") return;
+        for (size_t k = 0; k < cov_data.interaction_inds.size(); ++k) {
+            bool varies = false;
+            if (cov_data.cov_data_type == "single-cell") {
+                const auto x = cov_data.sc_data.col(cov_data.interaction_inds[k]);
+                Eigen::Index start = 0;
+                for (int count : cov_data.cell_counts) {
+                    if (count > 1 && (x.segment(start, count).array() != x(start)).any()) {
+                        varies = true;
+                        break;
+                    }
+                    start += count;
+                }
+            }
+            if (!varies) {
+                std::cerr << "Error: interaction covariate '" << params.interaction_covs[k]
+                          << "' has no within-donor variation; the random-slope model requires it."
+                          << std::endl;
+                std::exit(1);
+            }
+        }
+    };
+    // Validate before centering/binning and again on the final fit design.
+    check_random_slope_contexts();
+
     if (params.do_interaction) {
         auto join_quoted = [](const std::vector<std::string>& names) {
             std::string out;
@@ -589,6 +615,7 @@ int main(int argc, char* argv[]) {
 
     std::cout << "\nCentring and scaling covariate data..." << std::endl;
     cov_data.standardisze_data();
+    check_random_slope_contexts();
 
     if (params.data_type == "bulk" && pheno_data.offset.size() == 0 &&
         (params.model == "p_glm" || params.model == "nb_glm" ||
