@@ -3,6 +3,7 @@
 #define CATCH_CONFIG_MAIN
 #include "catch2/catch.hpp"
 #include "Saddlepoint.hpp"
+#include "Windows.hpp"
 
 #include <cstdlib>
 #include <fstream>
@@ -103,6 +104,31 @@ TEST_CASE("Poisson SPA") {
 
     REQUIRE(poisson_saddlepoint_pvalue(mu, g, 1.0, 13.5, 0.75, 2.0) == 0.75);
     REQUIRE(poisson_saddlepoint_pvalue(mu, g, 8.0, 13.5, 0.0294, 3.0) == 0.0294);
+}
+
+TEST_CASE("Cis window edges") {
+    // Two chromosomes; windows are half-open index ranges [first, last).
+    const std::vector<int> chr = {1, 1, 1, 2, 2};
+    const std::vector<int> pos = {1000000, 5000000, 9000000, 1000000, 5000000};
+    using W = std::pair<int, int>;
+
+    // First variant of the file.
+    REQUIRE(find_cis_window(chr, pos, 1, 0, 2000000) == W(0, 1));
+    // Interior variant.
+    REQUIRE(find_cis_window(chr, pos, 1, 4000000, 6000000) == W(1, 2));
+    // Last variant of a chromosome that is not the last in the file.
+    REQUIRE(find_cis_window(chr, pos, 1, 8000000, 10000000) == W(2, 3));
+    // First variant of a later chromosome.
+    REQUIRE(find_cis_window(chr, pos, 2, 0, 2000000) == W(3, 4));
+    // Last variant of the file.
+    REQUIRE(find_cis_window(chr, pos, 2, 4000000, 6000000) == W(4, 5));
+    // Bounds are inclusive.
+    REQUIRE(find_cis_window(chr, pos, 1, 5000000, 5000000) == W(1, 2));
+    // Whole chromosome.
+    REQUIRE(find_cis_window(chr, pos, 1, 0, 100000000) == W(0, 3));
+    // No variant in range, and a chromosome with no variants.
+    REQUIRE(find_cis_window(chr, pos, 1, 2000000, 3000000) == W(0, 0));
+    REQUIRE(find_cis_window(chr, pos, 3, 0, 100000000) == W(0, 0));
 }
 
 void cleanup_output(const std::string& prefix) {
