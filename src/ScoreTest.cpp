@@ -35,6 +35,7 @@ void score_test(Params& params, ModelFit& model_fit, GenoData& geno_data, PhenoD
     std::string mode = params.mode;
     const size_t n_int = params.interaction_covs.size();
     const size_t m_int = n_int + 1;
+    const bool bulk_poisson_int = params.do_interaction && (model == "p_glmm" || model == "p_glmm_grm");
 
     Eigen::MatrixXd& G = geno_data.genotype_matrix;
     // This X is only used in the case of bulk data.
@@ -361,7 +362,7 @@ void score_test(Params& params, ModelFit& model_fit, GenoData& geno_data, PhenoD
                 }
 
             } else {
-                if (params.data_type == "bulk") {
+                if (params.data_type == "bulk" && !bulk_poisson_int) {
                     Eigen::MatrixXd Z(g.size(), static_cast<Eigen::Index>(m_int));
                     Z.col(0) = g - X * (XtX_inv * (Xt * g));
                     for (size_t ik = 0; ik < n_int; ++ik) {
@@ -411,19 +412,46 @@ void score_test(Params& params, ModelFit& model_fit, GenoData& geno_data, PhenoD
                     Eigen::VectorXd U = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(m_int));
                     Eigen::MatrixXd V = Eigen::MatrixXd::Zero(static_cast<Eigen::Index>(m_int),
                                                               static_cast<Eigen::Index>(m_int));
-                    std::vector<Eigen::VectorXd> t(m_int);
-                    std::vector<Eigen::VectorXd> t_p(m_int);
-                    for (size_t a = 0; a < m_int; ++a) {
-                        t[a] = XtWAkZ[a] * g;
-                        t_p[a] = ZtAkSigma_invX[a].transpose() * g;
-                        U(static_cast<Eigen::Index>(a)) =
-                            g.dot(ZtAy_res.col(static_cast<Eigen::Index>(a))) - t[a].dot(XtWX_inv_Xty_res);
-                    }
-                    for (size_t a = 0; a < m_int; ++a) {
-                        for (size_t b = 0; b < m_int; ++b) {
-                            Eigen::VectorXd diag_ab = ZtASigma_invAZ.col(static_cast<Eigen::Index>(a * m_int + b));
-                            V(static_cast<Eigen::Index>(a), static_cast<Eigen::Index>(b)) =
-                                g.cwiseProduct(diag_ab).dot(g) - t_p[a].dot(XtSigma_invX_inv * t_p[b]);
+                    if (bulk_poisson_int) {
+                        // Trace-ratio approximation of Z' P Z. The main-effect
+                        // variance uses the existing ratio tr. Each interaction
+                        // variance uses a squared-covariate diagonal trace ratio.
+                        // The covariance with the main effect uses the signed
+                        // diagonal trace ratio, or sqrt(tr * r_k) when that
+                        // signed trace is too small to divide by.
+                        Eigen::MatrixXd Z(g.size(), static_cast<Eigen::Index>(m_int));
+                        Z.col(0) = g;
+                        for (size_t ik = 0; ik < n_int; ++ik) {
+                            Z.col(static_cast<Eigen::Index>(ik + 1)) =
+                                g.cwiseProduct(X.col(cov_data.interaction_inds[ik]));
+                        }
+                        const Eigen::MatrixXd WZ = w.asDiagonal() * Z;
+                        const Eigen::MatrixXd Zs = Z - X * (XtWX_inv * (Xt * WZ));
+                        const Eigen::MatrixXd Q = Zs.transpose() * w.asDiagonal() * Zs;
+                        U.noalias() = Zs.transpose() * w.cwiseProduct(Y.col(i));
+                        V(0, 0) = model_fit.tr[i] * Q(0, 0);
+                        if (i < model_fit.int_var_ratio.size()) {
+                            for (size_t ik = 0; ik < n_int; ++ik) {
+                                const Eigen::Index k1 = static_cast<Eigen::Index>(ik + 1);
+                                V(k1, k1) = model_fit.int_var_ratio[i][ik] * Q(k1, k1);
+                                V(k1, 0) = V(0, k1) = model_fit.int_cross_ratio[i][ik] * Q(k1, 0);
+                            }
+                        }
+                    } else {
+                        std::vector<Eigen::VectorXd> t(m_int);
+                        std::vector<Eigen::VectorXd> t_p(m_int);
+                        for (size_t a = 0; a < m_int; ++a) {
+                            t[a] = XtWAkZ[a] * g;
+                            t_p[a] = ZtAkSigma_invX[a].transpose() * g;
+                            U(static_cast<Eigen::Index>(a)) =
+                                g.dot(ZtAy_res.col(static_cast<Eigen::Index>(a))) - t[a].dot(XtWX_inv_Xty_res);
+                        }
+                        for (size_t a = 0; a < m_int; ++a) {
+                            for (size_t b = 0; b < m_int; ++b) {
+                                Eigen::VectorXd diag_ab = ZtASigma_invAZ.col(static_cast<Eigen::Index>(a * m_int + b));
+                                V(static_cast<Eigen::Index>(a), static_cast<Eigen::Index>(b)) =
+                                    g.cwiseProduct(diag_ab).dot(g) - t_p[a].dot(XtSigma_invX_inv * t_p[b]);
+                            }
                         }
                     }
 

@@ -44,7 +44,16 @@
 #include <limits>
 #include <cmath>
 #include <boost/math/special_functions/beta.hpp>
-#include <boost/math/special_functions/gamma.hpp>
+
+void interaction_trace_ratios(
+    const Eigen::MatrixXd& P,
+    const Eigen::VectorXd& w,
+    const Eigen::MatrixXd& X,
+    const std::vector<int>& interaction_inds,
+    double tr,
+    std::vector<double>& var_ratio,
+    std::vector<double>& cross_ratio
+);
 
 void store_glmm_sc(const GLMM_SC& fit, int i, Eigen::MatrixXd& Y, ModelFit& model_fit);
 void store_glmm_sc(const GLMM_SC_Donor& fit, int i, Eigen::MatrixXd& Y, ModelFit& model_fit);
@@ -101,6 +110,8 @@ void residualise(Params& params, ModelFit& model_fit, CovData& cov_data, PhenoDa
     std::vector<std::vector<Eigen::MatrixXd>>& ZtAkSigma_invX_vec = model_fit.ZtAkSigma_invX_vec;
     std::vector<Eigen::MatrixXd>& ZtAy_res_vec = model_fit.ZtAy_res_vec;
     std::vector<std::vector<Eigen::MatrixXd>>& XtWAkZ_vec = model_fit.XtWAkZ_vec;
+    std::vector<std::vector<double>>& int_var_ratio = model_fit.int_var_ratio;
+    std::vector<std::vector<double>>& int_cross_ratio = model_fit.int_cross_ratio;
     std::vector<std::vector<Eigen::MatrixXd>> XtWX_inv_g_vec;
     std::vector<std::vector<Eigen::VectorXd>> Xty_res_g_vec;
     std::vector<std::vector<Eigen::MatrixXd>> XtWZ_g_vec;
@@ -595,30 +606,17 @@ void residualise(Params& params, ModelFit& model_fit, CovData& cov_data, PhenoDa
             GLMM_GRM p_glmm_grm(X, Y.col(i), offset, std::move(poisson), grm.mat);
             p_glmm_grm.fit();
 
+            const auto& mu = p_glmm_grm.mu;
+            Y.col(i) = (Y.col(i).array() - mu.array()) / mu.array();
+            W.row(i) = mu;
+            tr.push_back(compute_r_approx(p_glmm_grm.P, mu, X));
             if (params.do_interaction) {
-                for (size_t j = 0; j < pheno_data.n_samples; ++j) {
-                    const double y = std::max(0.0, std::round(Y(j, i)));
-                    const double mu = std::max(p_glmm_grm.mu(j), 1e-12);
-                    double a = 0.0;
-                    if (y > 0.0) {
-                        a = boost::math::gamma_q(y, mu);
-                    }
-                    double b = boost::math::gamma_q(y + 1.0, mu);
-                    a = std::max(0.0, std::min(a, 1.0));
-                    b = std::max(a,   std::min(b, 1.0));
-                    double u = 0.5 * (a + b);
-                    u = std::max(1e-12, std::min(u, 1.0 - 1e-12));
-                    Y(j, i) = qnorm(u, true);
-                }
-                W.row(i).setOnes();
-            } else {
-                Y.col(i) = (Y.col(i).array() - p_glmm_grm.mu.array()) / p_glmm_grm.mu.array();
-                W.row(i) = p_glmm_grm.mu.array();
+                std::vector<double> var_ratio;
+                std::vector<double> cross_ratio;
+                interaction_trace_ratios(p_glmm_grm.P, mu, X, cov_data.interaction_inds, tr.back(), var_ratio, cross_ratio);
+                int_var_ratio.push_back(std::move(var_ratio));
+                int_cross_ratio.push_back(std::move(cross_ratio));
             }
-
-            Eigen::MatrixXd P = p_glmm_grm.P;
-            Eigen::VectorXd w = p_glmm_grm.mu;
-            tr.push_back(compute_r_approx(P, w, X));
             glmm_converged.push_back(p_glmm_grm.glmm_converged);
             sigma2.push_back(p_glmm_grm.sigma2);
         }
@@ -859,4 +857,45 @@ void store_glmm_sc_int(GLMM_SC_INT_MULTI& fit, int i, Eigen::MatrixXd& Y, ModelF
     model_fit.ZtAkSigma_invX_vec.push_back(std::move(fit.ZtAkSigma_invX));
     model_fit.ZtAy_res_vec.push_back(std::move(fit.ZtAy_res));
     model_fit.XtWAkZ_vec.push_back(std::move(fit.XtWAkZ));
+}
+
+void interaction_trace_ratios(
+    const Eigen::MatrixXd& P,
+    const Eigen::VectorXd& w,
+    const Eigen::MatrixXd& X,
+    const std::vector<int>& interaction_inds,
+    double tr,
+    std::vector<double>& var_ratio,
+    std::vector<double>& cross_ratio
+) {
+    const Eigen::Index n = w.size();
+    const Eigen::MatrixXd XtWX_inv = (X.transpose() * w.asDiagonal() * X).ldlt().solve(
+        Eigen::MatrixXd::Identity(X.cols(), X.cols()));
+    Eigen::VectorXd pdiag = P.diagonal();
+    Eigen::VectorXd adiag(n);
+    for (Eigen::Index i = 0; i < n; ++i) {
+        const double h = X.row(i).dot(XtWX_inv * X.row(i).transpose());
+        adiag(i) = w(i) - w(i) * w(i) * h;
+    }
+
+    var_ratio.resize(interaction_inds.size());
+    cross_ratio.resize(interaction_inds.size());
+    const double nan_val = std::numeric_limits<double>::quiet_NaN();
+    for (size_t k = 0; k < interaction_inds.size(); ++k) {
+        const Eigen::VectorXd x = X.col(interaction_inds[k]);
+        const double var_den = (x.array().square() * adiag.array()).sum();
+        const double var_num = (x.array().square() * pdiag.array()).sum();
+        var_ratio[k] = (std::isfinite(var_den) && std::abs(var_den) > 0.0) ? var_num / var_den : nan_val;
+
+        const double cross_den = (x.array() * adiag.array()).sum();
+        const double cross_num = (x.array() * pdiag.array()).sum();
+        const double abs_den = (x.array().abs() * adiag.array().abs()).sum();
+        const double fallback = (std::isfinite(tr) && std::isfinite(var_ratio[k]) && tr > 0.0 && var_ratio[k] > 0.0)
+            ? std::sqrt(tr * var_ratio[k]) : nan_val;
+        const bool signed_ok = std::isfinite(cross_den) && std::isfinite(cross_num) &&
+            std::isfinite(abs_den) && abs_den > 0.0 &&
+            std::abs(cross_den) >= 0.05 * abs_den;
+        const double signed_ratio = signed_ok ? cross_num / cross_den : nan_val;
+        cross_ratio[k] = (std::isfinite(signed_ratio) && signed_ratio > 0.0) ? signed_ratio : fallback;
+    }
 }

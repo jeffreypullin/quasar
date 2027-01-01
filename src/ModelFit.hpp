@@ -57,6 +57,8 @@ class ModelFit {
     std::vector<std::vector<Eigen::MatrixXd>> ZtAkSigma_invX_vec;
     std::vector<Eigen::MatrixXd> ZtAy_res_vec;
     std::vector<std::vector<Eigen::MatrixXd>> XtWAkZ_vec;
+    std::vector<std::vector<double>> int_var_ratio;
+    std::vector<std::vector<double>> int_cross_ratio;
     
     std::vector<bool> phi_converged;
     std::vector<bool> glm_converged;
